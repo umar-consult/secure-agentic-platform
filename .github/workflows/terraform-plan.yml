@@ -1,0 +1,148 @@
+# Terraform plan on every pull request, for every environment.
+#
+# Trust model (read docs/pipelines.md for the full story):
+#   - Runs on `pull_request`, NEVER `pull_request_target`. pull_request_target
+#     runs with the base repo's privileges against code from the PR, the
+#     classic way public repos leak credentials.
+#   - Only the `plan` job may ask for an OIDC token (id-token: write), and it
+#     does not declare a GitHub environment, so the token's subject is
+#     `...:pull_request`, which only the read-only plan identity trusts.
+#   - Pull requests from forks get no OIDC token from GitHub, and are skipped
+#     explicitly so the check still reports cleanly.
+#   - No third-party actions: the code is fetched with git and Terraform is
+#     installed from a pinned, hash-checked download.
+#   - The full plan never goes to the public log; see scripts/ci/tf-run.sh.
+#
+# Ruleset: require the check named "terraform plan result" (the last job).
+name: terraform-plan
+
+on:
+  pull_request:
+
+# Default for every job: no token permissions at all. Each job asks for what
+# it needs, like a default-deny rule base with explicit permits per flow.
+permissions: {}
+
+# One plan run per pull request at a time. Not cancel-in-progress: killing a
+# job mid-plan can leave the state blob's lock (a lease) held, and the next
+# run would wait for it and fail.
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  # Values from `${{ }}` are passed through env, never pasted into `run:`
+  # scripts, so a crafted branch name or variable cannot inject shell code.
+  TF_ENVIRONMENTS: ${{ vars.TF_ENVIRONMENTS }}
+
+jobs:
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      roots: ${{ steps.config.outputs.roots }}
+      envs: ${{ steps.config.outputs.envs }}
+      can_sign_in: ${{ steps.config.outputs.can_sign_in }}
+    steps:
+      - name: Fetch the pull request merge ref
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Decide which roots and environments to plan
+        id: config
+        working-directory: src
+        env:
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: bash scripts/ci/read-config.sh
+
+  static:
+    name: fmt, validate, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: setup
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch the pull request merge ref
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Install Terraform (pinned, hash-checked)
+        run: bash src/scripts/ci/install-terraform.sh
+      - name: terraform fmt -check
+        working-directory: src
+        run: terraform fmt -check -recursive -diff
+      # No credentials in this job: init without a backend, offline tests with
+      # mocked providers. Catches broken code before anything signs in.
+      - name: terraform validate and test (no Azure access)
+        working-directory: src
+        env:
+          ROOTS: ${{ needs.setup.outputs.roots }}
+        run: |
+          for root in bootstrap $ROOTS; do
+            echo "::group::$root"
+            terraform -chdir="$root" init -backend=false -input=false -no-color >/dev/null
+            terraform -chdir="$root" validate -no-color
+            if [ -d "$root/tests" ]; then terraform -chdir="$root" test -no-color; fi
+            echo "::endgroup::"
+          done
+
+  plan:
+    name: plan (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [setup, static]
+    if: needs.setup.outputs.can_sign_in == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJSON(needs.setup.outputs.envs) }}
+    permissions:
+      contents: read
+      id-token: write # the only job that can request an Azure sign-in token
+    steps:
+      - name: Load ${{ matrix.env }} settings (identifiers masked)
+        env:
+          ENV_NAME: ${{ matrix.env }}
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+          bash src/scripts/ci/load-env.sh "$ENV_NAME" plan
+      - name: Install Terraform (pinned, hash-checked)
+        run: bash src/scripts/ci/install-terraform.sh
+      - name: Check Azure sign-in (plan identity)
+        working-directory: src
+        run: bash scripts/ci/check-azure-signin.sh
+      - name: terraform plan
+        working-directory: src
+        env:
+          ROOTS: ${{ needs.setup.outputs.roots }}
+        # Word splitting on $ROOTS is intended: names are validated in setup.
+        run: bash scripts/ci/tf-run.sh plan $ROOTS
+
+  # One stable check name for the ruleset, however many environments exist.
+  result:
+    name: terraform plan result
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: [setup, static, plan]
+    if: always()
+    permissions: {}
+    steps:
+      - name: All plan jobs passed or were skipped on purpose
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::A plan job ended with '$r'"; exit 1 ;; esac
+          done

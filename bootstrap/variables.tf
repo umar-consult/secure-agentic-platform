@@ -42,6 +42,52 @@ variable "github_repo" {
   type        = string
 }
 
+# GitHub's numeric IDs for the owner and repository. Not secrets (anyone can
+# read them from the public API) and not GUIDs.
+#
+# Why they are needed: repositories created, renamed or transferred on
+# github.com after 15 July 2026 get "immutable" OIDC subject claims, which
+# carry these IDs next to the names, for example
+#   repo:octo-owner@123/octo-repo@456:pull_request
+# A name can be recycled (delete the repo or account, someone else registers
+# the same name); an ID cannot. Trusting the ID is the difference between an
+# ACL on a hostname and an ACL on a certificate fingerprint.
+#
+# Get them with:
+#   (Invoke-RestMethod https://api.github.com/repos/<owner>/<repo>) | Select-Object id, @{n='owner_id';e={$_.owner.id}}
+# or in bash:
+#   curl -s https://api.github.com/repos/<owner>/<repo> | jq '{id, owner_id: .owner.id}'
+#
+# FAST-CHANGING: verify the subject format in GitHub's OIDC reference. Set
+# both to null only for an older repository that still uses name-only
+# subjects (and plan to opt it in to immutable subjects).
+variable "github_owner_id" {
+  description = "Numeric ID of the GitHub owner (user or organisation). Used in the immutable OIDC subject."
+  type        = string
+  nullable    = true
+
+  validation {
+    condition     = var.github_owner_id == null || can(regex("^[0-9]+$", var.github_owner_id))
+    error_message = "github_owner_id must be the numeric owner ID from the GitHub API (digits only), or null."
+  }
+}
+
+variable "github_repo_id" {
+  description = "Numeric ID of the GitHub repository. Used in the immutable OIDC subject."
+  type        = string
+  nullable    = true
+
+  validation {
+    condition     = var.github_repo_id == null || can(regex("^[0-9]+$", var.github_repo_id))
+    error_message = "github_repo_id must be the numeric repository ID from the GitHub API (digits only), or null."
+  }
+
+  validation {
+    condition     = (var.github_repo_id == null) == (var.github_owner_id == null)
+    error_message = "Set both github_owner_id and github_repo_id, or neither."
+  }
+}
+
 variable "tags" {
   description = "Extra tags merged onto every resource."
   type        = map(string)

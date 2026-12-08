@@ -127,7 +127,7 @@ Bash:
 ```sh
 mkdir -p envs/markor-platform
 cp bootstrap/terraform.tfvars.example envs/markor-platform/bootstrap.tfvars
-# edit: env_key, location, github_owner, github_repo
+# edit: env_key, location, github_owner, github_repo, github_owner_id, github_repo_id
 ```
 
 PowerShell:
@@ -135,10 +135,18 @@ PowerShell:
 ```powershell
 New-Item -ItemType Directory -Force -Path envs\markor-platform | Out-Null
 Copy-Item bootstrap\terraform.tfvars.example envs\markor-platform\bootstrap.tfvars
-notepad envs\markor-platform\bootstrap.tfvars   # edit: env_key, location, github_owner, github_repo
+notepad envs\markor-platform\bootstrap.tfvars   # edit: env_key, location, github_owner, github_repo, github_owner_id, github_repo_id
 ```
 
 `*.tfvars` is gitignored.
+
+`github_owner_id` and `github_repo_id` are GitHub's numeric IDs, used in the
+OIDC subject (see `bootstrap/variables.tf` and [pipelines.md](pipelines.md)):
+
+```powershell
+Invoke-RestMethod https://api.github.com/repos/<owner>/<repo> |
+  Select-Object id, @{n='owner_id'; e={$_.owner.id}}
+```
 
 ### 3. Init, plan, apply
 
@@ -276,19 +284,11 @@ terraform init -backend-config=../envs/markor-platform/backend.hcl
 terraform init "-backend-config=../envs/markor-platform/backend.hcl"
 ```
 
-### 5. Wire up GitHub (when we add pipelines)
+### 5. Wire up GitHub
 
-1. Create a GitHub **environment** named exactly the `env_key`
-   (`markor-platform`). Add yourself as a **required reviewer** and restrict
-   **deployment branches** to `main`. The apply identity trusts any job that
-   claims this environment, so these protection rules *are* the control.
-2. Add environment **variables** (not secrets, they are identifiers):
-   `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID` (apply identity),
-   and the backend names from `terraform output`.
-3. Add repository variables for pull request plans with the plan identity's
-   client ID.
-4. Workflows need `permissions: id-token: write` only on the jobs that sign in
-   to Azure.
+See [pipelines.md](pipelines.md): GitHub environment, the `TF_ENVIRONMENTS`
+repository variable (built from `terraform output -raw github_environment_json`),
+Actions settings and the ruleset checks.
 
 ## Delegated role assignment
 

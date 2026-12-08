@@ -1,0 +1,11 @@
+# Terraform roots the plan and apply workflows run, in apply order, one per
+# line. A root listed here that does not exist yet is skipped with a notice,
+# so the pipelines can go live before the first root is written.
+#
+# Explicit allow-list, not auto-discovery: a new directory with *.tf files in
+# it does not reach Azure until a reviewed pull request adds it here. Same
+# idea as a default-deny rule base where every permit is written down.
+#
+# bootstrap/ is deliberately absent: it is run by hand with your own sign-in
+# (see docs/bootstrap.md) because it creates the pipeline identities.
+foundation

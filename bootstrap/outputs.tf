@@ -32,3 +32,23 @@ output "backend_config_file" {
   description = "Path of the generated backend settings file."
   value       = abspath(local_file.backend_hcl.filename)
 }
+
+# One entry for the TF_ENVIRONMENTS repository variable that the plan and apply
+# workflows read (see docs/pipelines.md). Identifiers only, not secrets, but
+# marked sensitive so `terraform apply` does not print tenant and subscription
+# IDs on screen (handy when recording). View it with
+#   terraform output -raw github_environment_json
+output "github_environment_json" {
+  description = "This environment's entry for the TF_ENVIRONMENTS GitHub repository variable."
+  sensitive   = true
+  value = jsonencode({
+    env                   = var.env_key
+    tenant_id             = data.azurerm_client_config.current.tenant_id
+    subscription_id       = data.azurerm_subscription.current.subscription_id
+    plan_client_id        = azurerm_user_assigned_identity.plan.client_id
+    apply_client_id       = azurerm_user_assigned_identity.apply.client_id
+    state_resource_group  = azurerm_resource_group.tfstate.name
+    state_storage_account = azurerm_storage_account.tfstate.name
+    state_container       = azurerm_storage_container.tfstate.name
+  })
+}

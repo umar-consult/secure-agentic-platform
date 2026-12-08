@@ -31,9 +31,10 @@ name. It is still kept out of git because:
    `blob.core.windows.net`. Publishing it does not grant access, but there is no
    reason to hand out a target list. Same instinct as not publishing your
    management IP plan.
-3. **CI has its own source.** GitHub Actions will read the same values from
-   GitHub environment *variables* (not secrets: they are identifiers), set
-   from the bootstrap outputs.
+3. **CI has its own source.** GitHub Actions reads the same values from the
+   `TF_ENVIRONMENTS` repository *variable* (not a secret: they are
+   identifiers), set from `terraform output -raw github_environment_json` in
+   bootstrap. See [docs/pipelines.md](../docs/pipelines.md).
 
 If the file is lost, re-create it with `terraform apply` in `bootstrap/` (it is
 just a `local_file`), or read the names from `terraform output` there.

@@ -47,6 +47,9 @@ variables {
   location     = "eastus2"
   github_owner = "example-owner"
   github_repo  = "example-repo"
+
+  github_owner_id = "111"
+  github_repo_id  = "222"
 }
 
 run "state_account_is_locked_down" {
@@ -78,12 +81,44 @@ run "federated_subjects_are_exact" {
   command = apply
 
   assert {
-    condition     = azurerm_federated_identity_credential.plan.subject == "repo:example-owner/example-repo:pull_request"
+    condition     = azurerm_federated_identity_credential.plan.subject == "repo:example-owner@111/example-repo@222:pull_request"
     error_message = "Plan identity subject is wrong."
   }
   assert {
-    condition     = azurerm_federated_identity_credential.apply.subject == "repo:example-owner/example-repo:environment:markor-platform"
+    condition     = azurerm_federated_identity_credential.apply.subject == "repo:example-owner@111/example-repo@222:environment:markor-platform"
     error_message = "Apply identity subject is wrong."
+  }
+}
+
+# Older repositories that still send name-only subjects.
+run "name_only_subjects_when_ids_unset" {
+  command = apply
+  variables {
+    github_owner_id = null
+    github_repo_id  = null
+  }
+  assert {
+    condition     = azurerm_federated_identity_credential.plan.subject == "repo:example-owner/example-repo:pull_request"
+    error_message = "Name-only plan subject is wrong."
+  }
+}
+
+run "rejects_half_set_github_ids" {
+  command = plan
+  variables {
+    github_repo_id = null
+  }
+  expect_failures = [var.github_repo_id]
+}
+
+run "github_environment_json_has_every_field" {
+  command = apply
+  assert {
+    condition = alltrue([
+      for k in ["env", "tenant_id", "subscription_id", "plan_client_id", "apply_client_id", "state_resource_group", "state_storage_account", "state_container"] :
+      contains(keys(jsondecode(output.github_environment_json)), k)
+    ])
+    error_message = "github_environment_json is missing a field the workflows read."
   }
 }
 
