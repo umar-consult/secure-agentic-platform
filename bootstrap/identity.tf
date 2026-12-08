@@ -127,13 +127,8 @@ resource "azurerm_role_assignment" "apply_state" {
   skip_service_principal_aad_check = true
 }
 
-# TODO(stage-2): the apply identity will need to create role assignments for
-# workload managed identities. Grant "Role Based Access Control Administrator"
-# at subscription scope WITH a condition that (a) only allows assigning a
-# short allow-list of roles (never Owner, User Access Administrator or RBAC
-# Administrator itself) and (b) only to principals of type ServicePrincipal.
-# Look up role definition IDs with the azurerm_role_definition data source so
-# no GUIDs are committed. Never grant Owner to a pipeline identity.
+# The apply identity's right to create role assignments, with a condition that
+# limits which roles and which principals, is in rbac-delegation.tf.
 
 # The human operator running this bootstrap (whoever is signed in to `az`).
 # Needed so local `terraform init` against the new backend works with Entra

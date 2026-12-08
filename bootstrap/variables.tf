@@ -47,3 +47,35 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "apply_assignable_roles" {
+  description = <<-EOT
+    Built-in or custom role names the apply identity may assign, and only to
+    service principals (managed identities) other than the two pipeline
+    identities. See rbac-delegation.tf for why each default is here. Add a
+    role only in the pull request that first needs it.
+  EOT
+  type        = list(string)
+  default = [
+    "Reader",
+    "Cost Management Reader",
+    "Key Vault Secrets User",
+    "AcrPull",
+    "Monitoring Metrics Publisher",
+  ]
+
+  validation {
+    condition     = length(var.apply_assignable_roles) > 0 && length(var.apply_assignable_roles) == length(distinct(var.apply_assignable_roles))
+    error_message = "apply_assignable_roles must list at least one role, each once."
+  }
+
+  validation {
+    # Fast, readable guard on the obvious names. rbac-delegation.tf also checks
+    # each role's actual permissions, which catches renamed or custom roles.
+    condition = length(setintersection(
+      [for r in var.apply_assignable_roles : lower(r)],
+      ["owner", "contributor", "user access administrator", "role based access control administrator"],
+    )) == 0
+    error_message = "apply_assignable_roles must never include Owner, Contributor, User Access Administrator or Role Based Access Control Administrator."
+  }
+}

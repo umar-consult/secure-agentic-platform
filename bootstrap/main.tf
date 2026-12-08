@@ -176,6 +176,7 @@ resource "azurerm_management_lock" "tfstate" {
     azurerm_role_assignment.plan_state,
     azurerm_role_assignment.apply_contributor,
     azurerm_role_assignment.apply_state,
+    azurerm_role_assignment.apply_rbac_admin,
     azurerm_role_assignment.operator_state,
   ]
 }
