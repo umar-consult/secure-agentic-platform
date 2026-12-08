@@ -359,7 +359,7 @@ Azure support or the portal's recover option. Do not rely on it.
   anonymous access, data-plane RBAC, soft delete and versioning.
 - Identity: managed identities, workload identity federation, Azure RBAC
   scope and the control-plane vs data-plane split.
+- Governance: resource locks and why they complement RBAC.
 - Delegated access management: Role Based Access Control Administrator with
   role assignment conditions (Azure ABAC) instead of Owner or User Access
   Administrator.
-- Governance: resource locks and why they complement RBAC.
