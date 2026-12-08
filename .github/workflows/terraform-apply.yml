@@ -1,0 +1,107 @@
+# Terraform apply from main, one gated job per environment.
+#
+# Trust model (read docs/pipelines.md for the full story):
+#   - The apply job declares `environment: <env>`. GitHub pauses it until a
+#     required reviewer approves, and only allows it from `main`. Its OIDC
+#     subject is `...:environment:<env>`, the only subject the apply identity
+#     trusts. Branch protection (ruleset) means code reaches main only through
+#     a pull request whose plan ran.
+#   - A preflight job first checks the GitHub environment exists and is
+#     protected, because GitHub would otherwise auto-create it unprotected.
+#   - The job re-plans and applies that exact saved plan. Approve only after
+#     reading the plan on the pull request; see docs/pipelines.md.
+#   - No third-party actions; the full plan never goes to the public log.
+name: terraform-apply
+
+on:
+  push:
+    branches: [main]
+    # Only Terraform changes ask for an approval. bootstrap/ is run by hand.
+    paths:
+      - "**/*.tf"
+      - "**/.terraform.lock.hcl"
+      - ".github/terraform-roots.txt"
+      - ".github/workflows/terraform-apply.yml"
+      - "scripts/ci/**"
+      - "!bootstrap/**"
+  # "Run workflow" button. With no roots yet it still runs the sign-in check,
+  # which is how you test the apply identity end to end.
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  TF_ENVIRONMENTS: ${{ vars.TF_ENVIRONMENTS }}
+
+jobs:
+  setup:
+    name: setup and preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # read environment protection rules, nothing more
+    outputs:
+      roots: ${{ steps.config.outputs.roots }}
+      envs: ${{ steps.config.outputs.envs }}
+      can_sign_in: ${{ steps.config.outputs.can_sign_in }}
+    steps:
+      - name: Fetch main
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Decide which roots and environments to apply
+        id: config
+        working-directory: src
+        run: bash scripts/ci/read-config.sh
+      - name: Check each GitHub environment is protected
+        if: steps.config.outputs.can_sign_in == 'true'
+        working-directory: src
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ENVS: ${{ steps.config.outputs.envs }}
+        run: bash scripts/ci/check-environment-protection.sh $(jq -r '.[]' <<<"$ENVS")
+
+  apply:
+    name: apply (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: setup
+    # Run when there is something to apply, or when started by hand (sign-in test).
+    if: >-
+      needs.setup.outputs.can_sign_in == 'true' &&
+      (needs.setup.outputs.roots != '' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJSON(needs.setup.outputs.envs) }}
+    environment: ${{ matrix.env }}
+    # One apply per environment at a time, and never cancel one halfway.
+    concurrency:
+      group: terraform-apply-${{ matrix.env }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Load ${{ matrix.env }} settings (identifiers masked)
+        env:
+          ENV_NAME: ${{ matrix.env }}
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+          bash src/scripts/ci/load-env.sh "$ENV_NAME" apply
+      - name: Install Terraform (pinned, hash-checked)
+        run: bash src/scripts/ci/install-terraform.sh
+      - name: Check Azure sign-in (apply identity)
+        working-directory: src
+        run: bash scripts/ci/check-azure-signin.sh
+      - name: terraform plan and apply
+        working-directory: src
+        env:
+          ROOTS: ${{ needs.setup.outputs.roots }}
+        run: bash scripts/ci/tf-run.sh apply $ROOTS

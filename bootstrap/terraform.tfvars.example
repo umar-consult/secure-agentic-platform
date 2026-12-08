@@ -7,6 +7,11 @@ location     = "eastus2"
 github_owner = "your-github-user-or-org"
 github_repo  = "secure-agentic-platform"
 
+# Numeric IDs for GitHub's immutable OIDC subject (see variables.tf for how to
+# look them up). Not secrets, not GUIDs.
+github_owner_id = "1234567"
+github_repo_id  = "123456789"
+
 # Optional. Roles the apply identity may assign to workload managed identities.
 # Leave unset to use the default list in variables.tf (see rbac-delegation.tf).
 # apply_assignable_roles = ["Reader", "Key Vault Secrets User", "AcrPull", "Monitoring Metrics Publisher"]

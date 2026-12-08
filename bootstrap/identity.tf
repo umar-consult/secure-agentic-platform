@@ -24,7 +24,15 @@
 locals {
   github_oidc_issuer   = "https://token.actions.githubusercontent.com"
   github_oidc_audience = "api://AzureADTokenExchange"
-  github_repo_path     = "${var.github_owner}/${var.github_repo}"
+
+  # The "repo:..." part of the subject. Immutable form (owner@id/repo@id) for
+  # repositories that use it, which is every repository created on github.com
+  # after 15 July 2026, including this one. See variables.tf.
+  github_repo_path = (
+    var.github_repo_id == null
+    ? "${var.github_owner}/${var.github_repo}"
+    : "${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}"
+  )
 }
 
 # 5. Identities. They live in the locked state resource group so a workload
@@ -46,11 +54,16 @@ resource "azurerm_user_assigned_identity" "apply" {
 # 6. Federated credentials: the trust rule that says WHICH GitHub workflow may
 #    become WHICH identity. The subject is matched exactly (no wildcards).
 #
-#    FAST-CHANGING: GitHub lets you customise the subject claim (for example to
-#    include immutable repository and owner IDs, which defends against an
-#    attacker re-creating a deleted repo or org under the same name). Azure
-#    also has "flexible federated identity credentials" with pattern matching.
-#    Check current GitHub and Microsoft docs before relying on either.
+#    The subject uses GitHub's immutable form (names plus numeric IDs), which
+#    defends against an attacker re-creating a deleted repo or account under
+#    the same name. A mismatch fails sign-in with AADSTS700213 / AADSTS70021
+#    ("no matching federated identity record"); the plan and apply workflows
+#    print the subject GitHub actually sent, so compare the two.
+#
+#    FAST-CHANGING: GitHub's subject format changed in 2026 and can be
+#    customised per repo or org. Azure also has "flexible federated identity
+#    credentials" with pattern matching. Check current GitHub and Microsoft
+#    docs before relying on either.
 
 # Plan identity: any workflow triggered by a pull_request event in this repo.
 # GitHub does not issue OIDC tokens to pull requests from forks by default, so
