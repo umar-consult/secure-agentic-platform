@@ -10,126 +10,7 @@ by hand, because it creates the identities the pipelines use).
 
 `guardrails` (the GUID check) keeps running alongside them.
 
-## How it works, in network terms
-
-Think of the pipeline as a change-management flow on a firewall estate:
-
-1. **Pull request = change request.** `terraform-plan` computes the diff
-   with a read-only identity. Like `show | compare` on a candidate config: it
-   reads the running config but cannot commit.
-2. **Merge to main = change approved for the window.** The ruleset
-   `protect-main` means code reaches `main` only through a pull request whose
-   checks passed.
-3. **Environment approval = the person with commit rights presses commit.**
-   The apply job declares `environment: markor-platform`. GitHub holds it
-   until a required reviewer (you) approves, and only from `main`.
-4. **OIDC = 802.1X with certificates instead of a shared key.** Neither
-   workflow holds a password or client secret. GitHub signs a short-lived
-   token that says "repo X, pull request" or "repo X, environment Y". Entra ID
-   matches that *subject* against the federated credential on each managed
-   identity and hands back an Azure token for about an hour. The plan
-   identity trusts only `...:pull_request`; the apply identity trusts only
-   `...:environment:markor-platform`. A pull request cannot become the apply
-   identity because GitHub will not put an environment in its token unless the
-   job passes the environment's rules.
-
-### What runs, step by step
-
-**terraform-plan** (pull requests)
-
-| Job (check name) | Token permissions | What it does |
-|---|---|---|
-| `setup` | read code | Reads `.github/terraform-roots.txt` and the `TF_ENVIRONMENTS` variable, validates them, decides what to plan. Prints no IDs. |
-| `fmt, validate, test` | read code | `terraform fmt -check`, `validate` and the offline `terraform test` for `bootstrap/` and every root. No Azure access at all. |
-| `plan (<env>)` | read code, **id-token** | One per environment. Masks every ID, checks the Azure sign-in (below), then `terraform plan` per root. |
-| `terraform plan result` | none | One stable check name for the ruleset, whatever the number of environments. Fails if any job above failed. |
-
-**terraform-apply** (main)
-
-| Job | Token permissions | What it does |
-|---|---|---|
-| `setup and preflight` | read code, **read Actions settings** | Same config check, then refuses to continue if a GitHub environment is missing, has no required reviewer, or allows a branch other than `main`. |
-| `apply (<env>)` | read code, **id-token** | Waits for your approval. Then sign-in check, `terraform plan`, and `terraform apply` of that exact saved plan, root by root in the order of `terraform-roots.txt`. |
-
-### Until the first root exists
-
-`.github/terraform-roots.txt` lists `foundation`, which arrives in step 6.
-Until then:
-
-- Every pull request still runs `fmt, validate, test` (on `bootstrap/`) and,
-  once `TF_ENVIRONMENTS` is set, `plan (<env>)` signs in and checks access to
-  the subscription and the state container, then says "no roots yet". So the
-  identity chain is proven before any infrastructure depends on it.
-- A push to `main` does not ask you for an approval (there is nothing to
-  apply). **Run workflow** does: it runs the sign-in check with the apply
-  identity. That is how to test it now.
-
-### Adding markor-customer later (no code change)
-
-1. Run `bootstrap/` in the customer tenant (`env_key = "markor-customer"`).
-2. Create the GitHub environment `markor-customer` exactly like
-   `markor-platform`.
-3. Add its entry to `TF_ENVIRONMENTS` (an array, so it becomes
-   `[{...platform...},{...customer...}]`).
-
-Every pull request then plans both, and every apply asks for two approvals,
-one per environment. Different tenant, different identities, same code: the
-workflow never knows a tenant ID until it reads the variable.
-
-## Security decisions you should be able to defend
-
-- **Public logs.** Actions logs, job summaries and artifacts of a public
-  repo are readable by anyone. So:
-  - Every ID is registered with `::add-mask::` before anything else runs, and
-    shows as `***` in any later log line (including Azure error messages and
-    resource IDs).
-  - The full plan is never printed and the plan file is never uploaded. The
-    job summary lists only resource addresses and actions (`create`,
-    `update`, `delete`). A plan contains attribute values (names, CIDRs, email
-    addresses, sometimes secrets). **Read the full plan locally** before you
-    approve an apply (see below).
-  - The state storage account name is masked too (see `envs/README.md`).
-- **Forks.** The workflow uses `pull_request`, never `pull_request_target`
-  (which runs fork code with the base repository's privileges, a well-known
-  way public repos lose credentials). GitHub gives fork pull requests no OIDC
-  token, and `setup` skips their plan explicitly, so the check still
-  reports. Fork code still gets static checks.
-- **Who can get the plan identity.** Anyone who can push a branch to this
-  repo (today, only you) can open a pull request and run arbitrary code as the
-  plan identity, for example through an `external` data source. That identity
-  can read the whole subscription and write the state blobs (it must take the
-  state lock). Accepted for Stage 1; Stage 4 revisits it (split read-only
-  state access, private endpoint, self-hosted runner).
-- **No third-party actions.** Not even `actions/checkout`: code is fetched
-  with `git`, Terraform is downloaded and checked against a pinned SHA-256
-  (`scripts/ci/install-terraform.sh`), and Azure sign-in is done by Terraform
-  itself (`ARM_USE_OIDC=true`) and by `curl` in the sign-in check. Every
-  action you add is someone else's code running next to your Azure token;
-  if one is ever needed, pin it to a full commit SHA.
-- **Least-privilege tokens.** `permissions: {}` at the top of each workflow
-  (default deny), then each job asks for only what it needs. Only the two
-  jobs that sign in to Azure get `id-token: write`.
-- **Script injection.** No `${{ }}` expression is pasted into a shell script;
-  values travel through environment variables and are validated.
-- **Approve what you reviewed.** The apply job re-plans against the current
-  state. If Azure drifted since the pull request, the apply plan can differ
-  from the one you reviewed. The job summary of the apply run lists what it
-  is about to change, but it is shown after you approve. Tick **Require
-  branches to be up to date before merging** in the ruleset (below) so the
-  pull request plan always reflects `main`.
-
-### Reading the full plan locally
-
-From the repository root, after the [per-terminal sign-in](bootstrap.md#1-sign-in-to-the-right-tenant-and-subscription):
-
-```powershell
-cd foundation
-terraform init "-backend-config=../envs/markor-platform/backend.hcl"
-terraform plan "-var=env_key=markor-platform"
-```
-
-Your own account needs Storage Blob Data Contributor on the state container
-(bootstrap gave you that) and read access to the subscription.
+**Setting up for the first time? Go straight to [One-time setup](#one-time-setup-click-by-click).** The rest of this page explains the design and is reference.
 
 ## One-time setup (click by click)
 
@@ -150,6 +31,7 @@ In PowerShell, from your clone (`C:\Users\umark\...\secure-agentic-platform`):
 ```powershell
 git fetch origin
 git switch claude/project-thread-b20rve
+git pull   # already on the branch? this picks up the latest version of this guide
 
 # Your GitHub IDs (public information, not secrets)
 Invoke-RestMethod https://api.github.com/repos/umar-consult/secure-agentic-platform |
@@ -278,6 +160,130 @@ appears and the pull request would wait for it forever.
 | `No OIDC token available` | Job lacks `id-token: write`, or it is a fork pull request | Expected for forks |
 | `GitHub environment '...' does not exist` | The preflight stopped GitHub auto-creating an unprotected environment | Create the environment first |
 | Plan waits then fails on a state lock | A previous run died holding the lease | `terraform force-unlock <id>` locally, after checking no run is active |
+
+## How it works, in network terms
+
+Think of the pipeline as a change-management flow on a firewall estate:
+
+1. **Pull request = change request.** `terraform-plan` computes the diff
+   with a read-only identity. Like `show | compare` on a candidate config: it
+   reads the running config but cannot commit.
+2. **Merge to main = change approved for the window.** The ruleset
+   `protect-main` means code reaches `main` only through a pull request whose
+   checks passed.
+3. **Environment approval = the person with commit rights presses commit.**
+   The apply job declares `environment: markor-platform`. GitHub holds it
+   until a required reviewer (you) approves, and only from `main`.
+4. **OIDC = 802.1X with certificates instead of a shared key.** Neither
+   workflow holds a password or client secret. GitHub signs a short-lived
+   token that says "repo X, pull request" or "repo X, environment Y". Entra ID
+   matches that *subject* against the federated credential on each managed
+   identity and hands back an Azure token for about an hour. The plan
+   identity trusts only `...:pull_request`; the apply identity trusts only
+   `...:environment:markor-platform`. A pull request cannot become the apply
+   identity because GitHub will not put an environment in its token unless the
+   job passes the environment's rules.
+
+### What runs, step by step
+
+**terraform-plan** (pull requests)
+
+| Job (check name) | Token permissions | What it does |
+|---|---|---|
+| `setup` | read code | Reads `.github/terraform-roots.txt` and the `TF_ENVIRONMENTS` variable, validates them, decides what to plan. Prints no IDs. |
+| `fmt, validate, test` | read code | `terraform fmt -check`, `validate` and the offline `terraform test` for `bootstrap/` and every root. No Azure access at all. |
+| `plan (<env>)` | read code, **id-token** | One per environment. Masks every ID, checks the Azure sign-in (below), then `terraform plan` per root. |
+| `terraform plan result` | none | One stable check name for the ruleset, whatever the number of environments. Fails if any job above failed. |
+
+**terraform-apply** (main)
+
+| Job | Token permissions | What it does |
+|---|---|---|
+| `setup and preflight` | read code, **read Actions settings** | Same config check, then refuses to continue if a GitHub environment is missing, has no required reviewer, or allows a branch other than `main`. |
+| `apply (<env>)` | read code, **id-token** | Waits for your approval. Then sign-in check, `terraform plan`, and `terraform apply` of that exact saved plan, root by root in the order of `terraform-roots.txt`. |
+
+### Until the first root exists
+
+`.github/terraform-roots.txt` lists `foundation`, which arrives in step 6.
+Until then:
+
+- Every pull request still runs `fmt, validate, test` (on `bootstrap/`) and,
+  once `TF_ENVIRONMENTS` is set, `plan (<env>)` signs in and checks access to
+  the subscription and the state container, then says "no roots yet". So the
+  identity chain is proven before any infrastructure depends on it.
+- A push to `main` does not ask you for an approval (there is nothing to
+  apply). **Run workflow** does: it runs the sign-in check with the apply
+  identity. That is how to test it now.
+
+### Adding markor-customer later (no code change)
+
+1. Run `bootstrap/` in the customer tenant (`env_key = "markor-customer"`).
+2. Create the GitHub environment `markor-customer` exactly like
+   `markor-platform`.
+3. Add its entry to `TF_ENVIRONMENTS` (an array, so it becomes
+   `[{...platform...},{...customer...}]`).
+
+Every pull request then plans both, and every apply asks for two approvals,
+one per environment. Different tenant, different identities, same code: the
+workflow never knows a tenant ID until it reads the variable.
+
+## Security decisions you should be able to defend
+
+- **Public logs.** Actions logs, job summaries and artifacts of a public
+  repo are readable by anyone. So:
+  - Every ID is registered with `::add-mask::` before anything else runs, and
+    shows as `***` in any later log line (including Azure error messages and
+    resource IDs).
+  - The full plan is never printed and the plan file is never uploaded. The
+    job summary lists only resource addresses and actions (`create`,
+    `update`, `delete`). A plan contains attribute values (names, CIDRs, email
+    addresses, sometimes secrets). **Read the full plan locally** before you
+    approve an apply (see [Reading the full plan locally](#reading-the-full-plan-locally)).
+  - The state storage account name is masked too (see `envs/README.md`).
+- **Forks.** The workflow uses `pull_request`, never `pull_request_target`
+  (which runs fork code with the base repository's privileges, a well-known
+  way public repos lose credentials). GitHub gives fork pull requests no OIDC
+  token, and `setup` skips their plan explicitly, so the check still
+  reports. Fork code still gets static checks.
+- **Who can get the plan identity.** Anyone who can push a branch to this
+  repo (today, only you) can open a pull request and run arbitrary code as the
+  plan identity, for example through an `external` data source. That identity
+  can read the whole subscription and write the state blobs (it must take the
+  state lock). Accepted for Stage 1; Stage 4 revisits it (split read-only
+  state access, private endpoint, self-hosted runner).
+- **No third-party actions.** Not even `actions/checkout`: code is fetched
+  with `git`, Terraform is downloaded and checked against a pinned SHA-256
+  (`scripts/ci/install-terraform.sh`), and Azure sign-in is done by Terraform
+  itself (`ARM_USE_OIDC=true`) and by `curl` in the sign-in check. Every
+  action you add is someone else's code running next to your Azure token;
+  if one is ever needed, pin it to a full commit SHA.
+- **Least-privilege tokens.** `permissions: {}` at the top of each workflow
+  (default deny), then each job asks for only what it needs. Only the two
+  jobs that sign in to Azure get `id-token: write`.
+- **Script injection.** No `${{ }}` expression is pasted into a shell script;
+  values travel through environment variables and are validated.
+- **Approve what you reviewed.** The apply job re-plans against the current
+  state. If Azure drifted since the pull request, the apply plan can differ
+  from the one you reviewed. The job summary of the apply run lists what it
+  is about to change, but it is shown after you approve. Tick **Require
+  branches to be up to date before merging** in the ruleset (below) so the
+  pull request plan always reflects `main`.
+
+## Reading the full plan locally
+
+**Only once the `foundation` root exists (Stage 1, step 6). Skip this
+section until then: there is no `foundation` folder yet.**
+
+From the repository root, after the [per-terminal sign-in](bootstrap.md#1-sign-in-to-the-right-tenant-and-subscription):
+
+```powershell
+cd foundation
+terraform init "-backend-config=../envs/markor-platform/backend.hcl"
+terraform plan "-var=env_key=markor-platform"
+```
+
+Your own account needs Storage Blob Data Contributor on the state container
+(bootstrap gave you that) and read access to the subscription.
 
 ## FAST-CHANGING: verify against current docs
 
