@@ -28,7 +28,7 @@ variable "env_key" {
 }
 
 variable "location" {
-  description = "Azure region for the state resources. Example: canadacentral."
+  description = "Azure region for the state resources. Example: eastus2."
   type        = string
 }
 

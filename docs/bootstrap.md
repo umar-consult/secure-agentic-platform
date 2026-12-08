@@ -35,6 +35,47 @@ Managed identities, role assignments and locks are free.
   *Fast-changing: check the current enforcement scope in Microsoft docs.*
 - The GitHub repository already exists (the federated credentials name it).
 
+## Bash or PowerShell
+
+Every command block below comes in two versions: **Bash** (Linux, macOS,
+WSL, Git Bash, Azure Cloud Shell) and **PowerShell** (Windows Terminal,
+PowerShell 5.1 or 7). Use one shell for the whole session. The differences
+that matter here:
+
+| Task | Bash | PowerShell |
+|---|---|---|
+| Set an environment variable | `export NAME="value"` | `$env:NAME = "value"` |
+| Read an environment variable | `$NAME` | `$env:NAME` |
+| Shell variable | `V=value` | `$V = "value"` |
+| Capture command output | `"$(az ...)"` | `az ...` (assign directly) |
+| Continue a long line | `\` at end of line | `` ` `` (backtick) at end of line |
+| Make a folder / copy a file | `mkdir -p`, `cp` | `New-Item -ItemType Directory -Force`, `Copy-Item` |
+
+PowerShell gotcha: quote Terraform arguments that contain `=` and a dot, for
+example `"-var-file=../envs/markor-platform/bootstrap.tfvars"`. Windows
+PowerShell 5.1 can otherwise split them at the dot and Terraform reports a
+confusing "too many arguments" error. Quoting is harmless in PowerShell 7.
+
+**Environment variables last only for the current terminal window.** Close
+the window, or open a new tab, and `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID`
+are gone. Re-run step 1 in every new terminal before any `terraform` command.
+That is deliberate: nothing tenant-specific is saved on disk or in your
+profile.
+
+**The GUID check** (`scripts/check-no-guids.sh`) is a Bash script. It runs
+automatically on every pull request, so you do not have to run it yourself.
+To run it locally on Windows, either use Git Bash (`bash scripts/check-no-guids.sh`)
+or this PowerShell equivalent from the repository root:
+
+```powershell
+$guid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+$hits = Get-ChildItem -Recurse -File -Include *.tf,*.tfvars,*.hcl,*.tfvars.example,*.hcl.example |
+  Where-Object { $_.FullName -notmatch '[\\/](\.git|\.terraform)[\\/]' -and $_.Name -ne '.terraform.lock.hcl' } |
+  Select-String -Pattern $guid |
+  Where-Object { ($_.Line -replace '00000000-0000-0000-0000-000000000000', '') -match $guid }
+if ($hits) { $hits; Write-Error "GUID found: use a variable, data source or ARM_* env var" } else { "check-no-guids: OK" }
+```
+
 ## Run it
 
 ### 1. Sign in to the right tenant and subscription
@@ -55,14 +96,25 @@ PowerShell:
 ```powershell
 az login --tenant <your-tenant>.onmicrosoft.com
 az account set --subscription "<subscription name>"
+az account show --query "{tenant:tenantId, sub:name, user:user.name}" -o table   # check before you apply
+
 $env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
 $env:ARM_TENANT_ID       = az account show --query tenantId -o tsv
+
+# confirm both are set (each should print a value, not a blank line)
+$env:ARM_SUBSCRIPTION_ID
+$env:ARM_TENANT_ID
 ```
 
 IDs come from the environment, never from files. That is what lets the same
-code deploy unchanged into a second tenant.
+code deploy unchanged into a second tenant. Remember they vanish when the
+terminal closes (see [Bash or PowerShell](#bash-or-powershell)).
 
 ### 2. Create your variables file
+
+Run from the repository root.
+
+Bash:
 
 ```sh
 mkdir -p envs/markor-platform
@@ -70,9 +122,19 @@ cp bootstrap/terraform.tfvars.example envs/markor-platform/bootstrap.tfvars
 # edit: env_key, location, github_owner, github_repo
 ```
 
+PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force -Path envs\markor-platform | Out-Null
+Copy-Item bootstrap\terraform.tfvars.example envs\markor-platform\bootstrap.tfvars
+notepad envs\markor-platform\bootstrap.tfvars   # edit: env_key, location, github_owner, github_repo
+```
+
 `*.tfvars` is gitignored.
 
 ### 3. Init, plan, apply
+
+Bash:
 
 ```sh
 cd bootstrap
@@ -83,6 +145,22 @@ terraform plan -var-file=../envs/markor-platform/bootstrap.tfvars -out=bootstrap
 terraform apply bootstrap.tfplan
 terraform output
 ```
+
+PowerShell:
+
+```powershell
+cd bootstrap
+terraform init                      # verifies provider checksums against .terraform.lock.hcl
+terraform plan "-var-file=../envs/markor-platform/bootstrap.tfvars" "-out=bootstrap.tfplan"
+# read the plan: 1 RG, 1 storage account, 1 container, 1 lock, 2 identities,
+# 2 federated credentials, 5 role assignments, 1 random_string, 1 local_file
+terraform apply bootstrap.tfplan
+terraform output
+```
+
+If `terraform plan` fails with "subscription ID could not be determined" or
+similar, the `ARM_*` variables are missing: you are probably in a new
+terminal. Go back to step 1.
 
 Role assignments can take a few minutes to propagate. If the next root's
 `terraform init` gets a 403 on the state container, wait and retry.
@@ -103,6 +181,10 @@ and is initialised with the generated file:
 
 ```sh
 terraform init -backend-config=../envs/markor-platform/backend.hcl
+```
+
+```powershell
+terraform init "-backend-config=../envs/markor-platform/backend.hcl"
 ```
 
 ### 5. Wire up GitHub (when we add pipelines)
@@ -126,12 +208,26 @@ have none). Losing it does not lose any Azure resources, only Terraform's
 memory of them.
 
 **Backup (recommended):** after each apply, copy it into the container it
-created, using your Entra sign-in:
+created, using your Entra sign-in. Run from `bootstrap/`.
+
+Bash:
 
 ```sh
+ENV_KEY=markor-platform
 az storage blob upload --auth-mode login \
   --account-name "$(terraform output -raw storage_account_name)" \
   --container-name tfstate --name "bootstrap/${ENV_KEY}.tfstate" \
+  --file terraform.tfstate --overwrite
+```
+
+PowerShell (the backtick at the end of a line continues it, like `\` in Bash;
+nothing may follow it, not even a space):
+
+```powershell
+$ENV_KEY = "markor-platform"
+az storage blob upload --auth-mode login `
+  --account-name (terraform output -raw storage_account_name) `
+  --container-name tfstate --name "bootstrap/$ENV_KEY.tfstate" `
   --file terraform.tfstate --overwrite
 ```
 
@@ -139,7 +235,9 @@ az storage blob upload --auth-mode login \
 no backup, re-adopt the existing resources. Get IDs from the portal or
 `az resource list -g rg-tfstate-<env_key> -o table` and
 `az role assignment list --all --assignee <principal-id> -o table`.
-Pass them on the command line; never commit them.
+Pass them on the command line; never commit them. Run from `bootstrap/`.
+
+Bash:
 
 ```sh
 V=-var-file=../envs/markor-platform/bootstrap.tfvars
@@ -155,6 +253,29 @@ terraform import $V azurerm_user_assigned_identity.plan  "$RG_ID/providers/Micro
 terraform import $V azurerm_user_assigned_identity.apply "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-tf-apply-markor-platform"
 terraform import $V azurerm_federated_identity_credential.plan  "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-tf-plan-markor-platform/federatedIdentityCredentials/github-pull-request"
 terraform import $V azurerm_federated_identity_credential.apply "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-tf-apply-markor-platform/federatedIdentityCredentials/github-environment-markor-platform"
+# role assignments: use the full ID from `az role assignment list` for each of
+# plan_reader, plan_state, apply_contributor, apply_state, operator_state
+terraform plan $V   # should show only the local_file to create, nothing to destroy
+```
+
+PowerShell (a variable holding one argument is passed as one argument, so `$V`
+needs no extra quoting when used):
+
+```powershell
+$V     = "-var-file=../envs/markor-platform/bootstrap.tfvars"
+$RG_ID = az group show -n rg-tfstate-markor-platform --query id -o tsv
+$SA    = az storage account list -g rg-tfstate-markor-platform --query "[0].name" -o tsv
+$MI    = "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities"
+
+terraform import $V random_string.suffix ($SA.Substring($SA.Length - 4))   # last 4 chars
+terraform import $V azurerm_resource_group.tfstate $RG_ID
+terraform import $V azurerm_storage_account.tfstate "$RG_ID/providers/Microsoft.Storage/storageAccounts/$SA"
+terraform import $V azurerm_storage_container.tfstate "$RG_ID/providers/Microsoft.Storage/storageAccounts/$SA/blobServices/default/containers/tfstate"
+terraform import $V azurerm_management_lock.tfstate "$RG_ID/providers/Microsoft.Authorization/locks/lock-tfstate-markor-platform"
+terraform import $V azurerm_user_assigned_identity.plan  "$MI/id-tf-plan-markor-platform"
+terraform import $V azurerm_user_assigned_identity.apply "$MI/id-tf-apply-markor-platform"
+terraform import $V azurerm_federated_identity_credential.plan  "$MI/id-tf-plan-markor-platform/federatedIdentityCredentials/github-pull-request"
+terraform import $V azurerm_federated_identity_credential.apply "$MI/id-tf-apply-markor-platform/federatedIdentityCredentials/github-environment-markor-platform"
 # role assignments: use the full ID from `az role assignment list` for each of
 # plan_reader, plan_state, apply_contributor, apply_state, operator_state
 terraform plan $V   # should show only the local_file to create, nothing to destroy
@@ -176,6 +297,11 @@ State storage must outlive everything that keeps state in it.
    ```sh
    cd bootstrap
    terraform destroy -var-file=../envs/markor-platform/bootstrap.tfvars
+   ```
+   PowerShell:
+   ```powershell
+   cd bootstrap
+   terraform destroy "-var-file=../envs/markor-platform/bootstrap.tfvars"
    ```
    Terraform removes the delete lock first (it depends on everything else),
    then the role assignments, identities, container, account and group.
