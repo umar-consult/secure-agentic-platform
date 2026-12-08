@@ -31,7 +31,10 @@ Managed identities, role assignments and locks are free.
   bootstrap creates role assignments and locks. This is the only step that
   needs it; pipelines never get Owner.
 - MFA on that account. Since Microsoft's mandatory MFA enforcement (phase 2),
-  Azure CLI and Terraform sign-ins for user accounts require it.
+  Azure CLI and Terraform need an MFA-backed sign-in for user accounts to
+  create, change or delete resources. On a new tenant, a plain `az login` may
+  not give you one: see [If apply fails with "without authenticating through
+  MFA"](#if-apply-fails-with-without-authenticating-through-mfa).
   *Fast-changing: check the current enforcement scope in Microsoft docs.*
 - The GitHub repository already exists (the federated credentials name it).
 
@@ -106,6 +109,11 @@ $env:ARM_SUBSCRIPTION_ID
 $env:ARM_TENANT_ID
 ```
 
+If a later `terraform apply` fails with a 401 that mentions MFA, sign in
+again with the MFA step-up command in [If apply fails with "without
+authenticating through MFA"](#if-apply-fails-with-without-authenticating-through-mfa)
+and use that sign-in from then on.
+
 IDs come from the environment, never from files. That is what lets the same
 code deploy unchanged into a second tenant. Remember they vanish when the
 terminal closes (see [Bash or PowerShell](#bash-or-powershell)).
@@ -162,8 +170,89 @@ If `terraform plan` fails with "subscription ID could not be determined" or
 similar, the `ARM_*` variables are missing: you are probably in a new
 terminal. Go back to step 1.
 
+If `terraform apply` fails with a 401 mentioning MFA, see the next section.
+
 Role assignments can take a few minutes to propagate. If the next root's
 `terraform init` gets a 403 on the state container, wait and retry.
+
+### If apply fails with "without authenticating through MFA"
+
+**Symptom.** `terraform plan` works, but `terraform apply` fails on the first
+resource with an HTTP 401 whose message says the request was made "without
+authenticating through MFA" (or similar wording about multifactor
+authentication being required for this operation).
+
+**Why.** Microsoft's mandatory MFA for Azure (phase 2) is enforced at Azure
+Resource Manager, per operation: reads are allowed without MFA, but create,
+update and delete calls from a *user* sign-in need a token that proves MFA
+happened. `plan` only reads, so it passes; `apply` writes, so it is refused.
+Think of a firewall that permits GET but requires step-up authentication for
+anything that changes state: the session is valid, it is just not trusted
+enough for that action.
+
+The catch is that the token you got from `az login` may not carry the MFA
+claim at all. On a new tenant with security defaults enabled, we saw a plain
+`az login` succeed on password alone (security defaults let Microsoft decide
+when to prompt, and it did not prompt). Signing out and in again the same way
+gives you the same weak token.
+
+**Fix.** Sign in again and explicitly ask for an MFA-backed token for Azure
+management. The `--claims-challenge` value is not a secret and is the same
+for everyone: it is base64 for `{"access_token":{"acrs":{"essential":true,"values":["p1"]}}}`,
+a request that the token carry the MFA claim. Entra then forces the MFA prompt.
+
+Bash:
+
+```sh
+az logout
+az login --tenant "$ARM_TENANT_ID" \
+  --scope "https://management.core.windows.net//.default" \
+  --claims-challenge "eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlcyI6WyJwMSJdfX19"
+az account set --subscription "<subscription name>"
+```
+
+PowerShell:
+
+```powershell
+az logout
+az login --tenant $env:ARM_TENANT_ID `
+  --scope "https://management.core.windows.net//.default" `
+  --claims-challenge "eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlcyI6WyJwMSJdfX19"
+az account set --subscription "<subscription name>"
+```
+
+Notes:
+
+- The double slash in `management.core.windows.net//.default` is correct.
+- This uses `ARM_TENANT_ID`, so run it in the same terminal where step 1 set
+  it. In a brand-new terminal, use `--tenant <your-tenant>.onmicrosoft.com`
+  instead, then set the `ARM_*` variables as in step 1.
+- Complete the MFA prompt in the browser (Authenticator push, passkey and so
+  on). If no prompt appears, the account has no MFA method registered: fix
+  that first.
+- For any session that will apply, use this sign-in **instead of** the plain
+  `az login` in step 1, until Conditional Access (below) is in place.
+- Newer Azure CLI versions may print this exact command in the error text.
+  Use the one they print if it differs.
+
+**Then plan again.** The saved `bootstrap.tfplan` from the failed run is
+stale: part of the apply may have happened, or Terraform will refuse to use
+it. Do not re-apply it. Run `terraform plan ... "-out=bootstrap.tfplan"`
+again, read it, then `terraform apply bootstrap.tfplan`.
+
+**The proper fix (Stage 4).** This command is a workaround on your side of
+the connection. The real control is a Conditional Access policy that
+*requires* MFA for the Windows Azure Service Management API, so every admin
+sign-in is MFA-backed and no one has to remember a flag. Conditional Access
+needs Entra ID P1 or P2; this project adds it with the P2 trial in Stage 4.
+Pipelines are not affected at all: they sign in as managed identities through
+GitHub OIDC, and workload identities are out of scope for mandatory MFA.
+
+*Fast-changing: mandatory MFA scope, dates, error wording and Azure CLI
+behaviour change often. Re-verify against Microsoft Learn: "Planning for
+mandatory multifactor authentication for Azure and other admin portals" and
+"Sign in to Azure CLI with multifactor authentication". Last checked
+December 2026.*
 
 ### 4. Use the backend from other roots
 
@@ -316,4 +405,6 @@ Azure support or the portal's recover option. Do not rely on it.
   anonymous access, data-plane RBAC, soft delete and versioning.
 - Identity: managed identities, workload identity federation, Azure RBAC
   scope and the control-plane vs data-plane split.
+- Authentication: mandatory MFA for Azure management, claims challenges,
+  and why Conditional Access beats security defaults for admin sign-ins.
 - Governance: resource locks and why they complement RBAC.
