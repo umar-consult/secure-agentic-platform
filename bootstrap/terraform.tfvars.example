@@ -3,7 +3,7 @@
 # repo so forks start clean.
 
 env_key      = "markor-platform"
-location     = "canadacentral"
+location     = "eastus2"
 github_owner = "your-github-user-or-org"
 github_repo  = "secure-agentic-platform"
 

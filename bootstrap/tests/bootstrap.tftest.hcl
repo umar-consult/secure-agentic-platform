@@ -44,7 +44,7 @@ mock_provider "azurerm" {
 
 variables {
   env_key      = "markor-platform"
-  location     = "canadacentral"
+  location     = "eastus2"
   github_owner = "example-owner"
   github_repo  = "example-repo"
 }
