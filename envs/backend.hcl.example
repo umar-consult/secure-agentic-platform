@@ -1,0 +1,5 @@
+# Shape of the file bootstrap/ generates at envs/<env_key>/backend.hcl.
+resource_group_name  = "rg-tfstate-markor-platform"
+storage_account_name = "sttfmarkorplatformab12"
+container_name       = "tfstate"
+use_azuread_auth     = true

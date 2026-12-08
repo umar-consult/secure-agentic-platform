@@ -1,0 +1,33 @@
+# Cheap checks that run on every pull request and push to main.
+#
+# Supply-chain note: this workflow uses no third-party actions at all, not even
+# actions/checkout, so there is nothing to pin or trust beyond the runner image.
+# When we add actions later, pin each one to a full commit SHA, not a tag.
+name: guardrails
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege for the workflow's GITHUB_TOKEN: read the code, nothing else.
+# No id-token permission here, so this job cannot request Azure OIDC tokens.
+permissions:
+  contents: read
+
+jobs:
+  no-guids:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Clone (auto-detects the repo's object format; this repo uses SHA-256),
+      # then fetch the exact ref under test: refs/pull/N/merge for pull
+      # requests, refs/heads/main for pushes. Fetching a bare SHA is refused.
+      - name: Fetch the ref under test (public repo, no token needed)
+        run: |
+          git clone -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" src
+          git -C src fetch -q --depth 1 origin "${GITHUB_REF}"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "${GITHUB_SHA}"
+      - name: Fail on hardcoded GUIDs in Terraform files
+        run: bash src/scripts/check-no-guids.sh

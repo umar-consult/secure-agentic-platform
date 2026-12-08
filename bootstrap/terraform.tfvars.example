@@ -1,0 +1,12 @@
+# Copy to a gitignored file, for example ../envs/markor-platform/bootstrap.tfvars,
+# and fill in. Nothing here is secret, but keep real values out of the public
+# repo so forks start clean.
+
+env_key      = "markor-platform"
+location     = "canadacentral"
+github_owner = "your-github-user-or-org"
+github_repo  = "secure-agentic-platform"
+
+tags = {
+  owner = "your-name"
+}
