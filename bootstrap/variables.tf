@@ -58,7 +58,6 @@ variable "apply_assignable_roles" {
   type        = list(string)
   default = [
     "Reader",
-    "Cost Management Reader",
     "Key Vault Secrets User",
     "AcrPull",
     "Monitoring Metrics Publisher",

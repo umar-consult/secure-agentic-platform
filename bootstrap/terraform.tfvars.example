@@ -9,7 +9,7 @@ github_repo  = "secure-agentic-platform"
 
 # Optional. Roles the apply identity may assign to workload managed identities.
 # Leave unset to use the default list in variables.tf (see rbac-delegation.tf).
-# apply_assignable_roles = ["Reader", "Cost Management Reader", "Key Vault Secrets User", "AcrPull", "Monitoring Metrics Publisher"]
+# apply_assignable_roles = ["Reader", "Key Vault Secrets User", "AcrPull", "Monitoring Metrics Publisher"]
 
 tags = {
   owner = "your-name"

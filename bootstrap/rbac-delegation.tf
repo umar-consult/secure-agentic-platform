@@ -35,7 +35,7 @@
 #
 # Network analogy: it is a firewall rule on the management plane of IAM
 # itself. RBAC Administrator alone is "permit any to any on the rule base";
-# the condition turns it into "permit source=pipeline, service=these five
+# the condition turns it into "permit source=pipeline, service=these four
 # roles, destination=workload identities only, deny pipeline to itself". In
 # zero trust terms: explicit, per-request policy evaluation with least
 # privilege, instead of a trusted admin zone.
@@ -129,9 +129,9 @@ locals {
 
 # Default allow-list (var.apply_assignable_roles) and why each role is on it:
 #
-#   Reader                        Inventory agent lists running resources to
-#                                 compare against the planned manifest.
-#   Cost Management Reader        Forecast agent reads actual cost and usage.
+#   Reader                        Agents read deployed resources (for the
+#                                 network compliance agent: NSGs, routes,
+#                                 peerings, firewall policy).
 #   Key Vault Secrets User        Workloads read secrets they need (read only;
 #                                 never Secrets Officer or Administrator).
 #   AcrPull                       Container Apps pull agent images from the
@@ -145,9 +145,13 @@ locals {
 #   - Foundry / Azure AI model access roles (Stage 2; names change often).
 #   - Storage data roles (Stage 2, once the retrieval store is chosen). A blob
 #     data role at subscription scope would cover the state container.
-#   - The cost controller's custom role at rg-sandbox (Stage 3). Creating a
-#     custom role needs roleDefinitions/write, which this identity does not
-#     have: the bootstrap (run by a human Owner) will create it.
+#   - A custom read role for Network Watcher effective rules/routes and IP
+#     flow verify (when the agent is built). Creating a custom role needs
+#     roleDefinitions/write, which this identity does not have: the bootstrap
+#     (run by a human Owner) will create it.
+#   - Any write role (for example Network Contributor for the vulnerable
+#     build). If ever needed, set it in that build's own tfvars, never in
+#     this default list.
 resource "azurerm_role_assignment" "apply_rbac_admin" {
   scope                            = data.azurerm_subscription.current.id
   role_definition_name             = data.azurerm_role_definition.rbac_admin.name

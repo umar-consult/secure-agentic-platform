@@ -211,8 +211,7 @@ Administrator** with an Azure ABAC **condition** that Azure Resource Manager
 checks on every role assignment create and delete. It may only:
 
 - assign roles on the allow-list `apply_assignable_roles` (default: Reader,
-  Cost Management Reader, Key Vault Secrets User, AcrPull, Monitoring Metrics
-  Publisher), never Owner, Contributor, User Access Administrator or RBAC
+  Key Vault Secrets User, AcrPull, Monitoring Metrics Publisher), never Owner, Contributor, User Access Administrator or RBAC
   Administrator;
 - assign them to **service principals** (managed identities), never to users
   or groups;
