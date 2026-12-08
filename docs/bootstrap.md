@@ -11,7 +11,7 @@ every other root depends on:
 | Container | `tfstate` | Private. Data-plane roles are scoped here, not to the whole account |
 | Delete lock | `lock-tfstate-<env_key>` | `CanNotDelete` on the resource group. Contributor cannot remove it |
 | Managed identity | `id-tf-plan-<env_key>` | Used by pull request plans. Reader on the subscription |
-| Managed identity | `id-tf-apply-<env_key>` | Used by environment-gated applies. Contributor on the subscription |
+| Managed identity | `id-tf-apply-<env_key>` | Used by environment-gated applies. Contributor on the subscription, plus Role Based Access Control Administrator limited by a condition (see [Delegated role assignment](#delegated-role-assignment)) |
 | Federated credentials | one per identity | GitHub OIDC trust. No client secrets exist anywhere |
 | Role assignments | see `bootstrap/identity.tf` | Least privilege, control plane and data plane assigned separately |
 | `envs/<env_key>/backend.hcl` | local file | Backend settings for the other roots (gitignored, see `envs/README.md`) |
@@ -149,7 +149,7 @@ cd bootstrap
 terraform init                      # verifies provider checksums against .terraform.lock.hcl
 terraform plan -var-file=../envs/markor-platform/bootstrap.tfvars -out=bootstrap.tfplan
 # read the plan: 1 RG, 1 storage account, 1 container, 1 lock, 2 identities,
-# 2 federated credentials, 5 role assignments, 1 random_string, 1 local_file
+# 2 federated credentials, 6 role assignments, 1 random_string, 1 local_file
 terraform apply bootstrap.tfplan
 terraform output
 ```
@@ -161,7 +161,7 @@ cd bootstrap
 terraform init                      # verifies provider checksums against .terraform.lock.hcl
 terraform plan "-var-file=../envs/markor-platform/bootstrap.tfvars" "-out=bootstrap.tfplan"
 # read the plan: 1 RG, 1 storage account, 1 container, 1 lock, 2 identities,
-# 2 federated credentials, 5 role assignments, 1 random_string, 1 local_file
+# 2 federated credentials, 6 role assignments, 1 random_string, 1 local_file
 terraform apply bootstrap.tfplan
 terraform output
 ```
@@ -290,6 +290,48 @@ terraform init "-backend-config=../envs/markor-platform/backend.hcl"
 4. Workflows need `permissions: id-token: write` only on the jobs that sign in
    to Azure.
 
+## Delegated role assignment
+
+Later roots need to create role assignments (Key Vault in RBAC mode, registry
+pulls, one managed identity per agent). Contributor cannot do that. Owner or
+User Access Administrator could, but a pipeline that can grant Owner *is*
+Owner. So the apply identity gets **Role Based Access Control
+Administrator** with an Azure ABAC **condition** that Azure Resource Manager
+checks on every role assignment create and delete. It may only:
+
+- assign roles on the allow-list `apply_assignable_roles` (default: Reader,
+  Key Vault Secrets User, AcrPull, Monitoring Metrics Publisher), never Owner, Contributor, User Access Administrator or RBAC
+  Administrator;
+- assign them to **service principals** (managed identities), never to users
+  or groups;
+- assign them to anyone **except** the plan and apply identities themselves.
+
+Deletes follow the same rules, so the pipeline cannot remove a human's Owner
+assignment. The reasoning per role, and what the condition does not cover
+(scope), is in `bootstrap/rbac-delegation.tf`.
+
+Every role assignment in later roots should set `principal_type =
+"ServicePrincipal"` so the request carries the principal type the condition
+checks. Without it, expect the request to be refused.
+
+To change the allow-list, set `apply_assignable_roles` in your tfvars and
+re-run plan and apply here, as a human Owner. Add a role in the same pull
+request that first needs it. Terraform refuses (at plan time) any role whose
+permissions include `*` or role assignment or role definition writes.
+
+*Fast-changing: role assignment conditions, their attributes and built-in role
+names. Check "Delegate Azure role assignment management to others with
+conditions" in Microsoft Learn before changing the condition.*
+
+## Re-applying after a change to bootstrap/
+
+Bootstrap is run by hand, so when a pull request changes `bootstrap/` you
+re-run it yourself after merging: pull `main`, do [step 1](#1-sign-in-to-the-right-tenant-and-subscription)
+(sign-in and `ARM_*` variables), then plan, read the plan, apply, and take a
+fresh [state backup](#backing-up-and-recovering-local-state). The plan should
+only show the change the pull request describes. If it wants to destroy or
+replace anything you did not expect, stop.
+
 ## Backing up and recovering local state
 
 The bootstrap state holds no secrets (no keys, no passwords: the identities
@@ -343,7 +385,7 @@ terraform import $V azurerm_user_assigned_identity.apply "$RG_ID/providers/Micro
 terraform import $V azurerm_federated_identity_credential.plan  "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-tf-plan-markor-platform/federatedIdentityCredentials/github-pull-request"
 terraform import $V azurerm_federated_identity_credential.apply "$RG_ID/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-tf-apply-markor-platform/federatedIdentityCredentials/github-environment-markor-platform"
 # role assignments: use the full ID from `az role assignment list` for each of
-# plan_reader, plan_state, apply_contributor, apply_state, operator_state
+# plan_reader, plan_state, apply_contributor, apply_state, apply_rbac_admin, operator_state
 terraform plan $V   # should show only the local_file to create, nothing to destroy
 ```
 
@@ -366,7 +408,7 @@ terraform import $V azurerm_user_assigned_identity.apply "$MI/id-tf-apply-markor
 terraform import $V azurerm_federated_identity_credential.plan  "$MI/id-tf-plan-markor-platform/federatedIdentityCredentials/github-pull-request"
 terraform import $V azurerm_federated_identity_credential.apply "$MI/id-tf-apply-markor-platform/federatedIdentityCredentials/github-environment-markor-platform"
 # role assignments: use the full ID from `az role assignment list` for each of
-# plan_reader, plan_state, apply_contributor, apply_state, operator_state
+# plan_reader, plan_state, apply_contributor, apply_state, apply_rbac_admin, operator_state
 terraform plan $V   # should show only the local_file to create, nothing to destroy
 ```
 
@@ -408,3 +450,6 @@ Azure support or the portal's recover option. Do not rely on it.
 - Authentication: mandatory MFA for Azure management, claims challenges,
   and why Conditional Access beats security defaults for admin sign-ins.
 - Governance: resource locks and why they complement RBAC.
+- Delegated access management: Role Based Access Control Administrator with
+  role assignment conditions (Azure ABAC) instead of Owner or User Access
+  Administrator.

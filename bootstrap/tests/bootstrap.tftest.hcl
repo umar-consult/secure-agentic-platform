@@ -97,6 +97,7 @@ run "pipeline_identities_never_get_owner" {
         azurerm_role_assignment.plan_state,
         azurerm_role_assignment.apply_contributor,
         azurerm_role_assignment.apply_state,
+        azurerm_role_assignment.apply_rbac_admin,
       ] : !contains(["Owner", "User Access Administrator"], r.role_definition_name)
     ])
     error_message = "A pipeline identity was granted Owner or User Access Administrator."
@@ -111,4 +112,80 @@ run "rejects_bad_env_key" {
   }
 
   expect_failures = [var.env_key]
+}
+
+# The apply identity's RBAC Administrator assignment must carry the condition,
+# and the condition must cover writes AND deletes, pin the principal type and
+# exclude both pipeline identities.
+run "apply_rbac_admin_is_conditioned" {
+  command = apply
+
+  assert {
+    condition     = azurerm_role_assignment.apply_rbac_admin.role_definition_name == "Role Based Access Control Administrator"
+    error_message = "Apply identity should get Role Based Access Control Administrator, nothing broader."
+  }
+  assert {
+    condition     = azurerm_role_assignment.apply_rbac_admin.condition_version == "2.0" && length(azurerm_role_assignment.apply_rbac_admin.condition) > 0
+    error_message = "RBAC Administrator without a condition is equivalent to User Access Administrator."
+  }
+  assert {
+    condition = alltrue([
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, "ActionMatches{'Microsoft.Authorization/roleAssignments/write'}"),
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, "ActionMatches{'Microsoft.Authorization/roleAssignments/delete'}"),
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, "@Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}"),
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, "@Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}"),
+    ])
+    error_message = "Condition must constrain both writes and deletes to service principals."
+  }
+  assert {
+    condition = alltrue([
+      for id in [azurerm_user_assigned_identity.apply.principal_id, azurerm_user_assigned_identity.plan.principal_id] :
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, id)
+    ])
+    error_message = "Condition must exclude both pipeline identities."
+  }
+  assert {
+    condition = alltrue([
+      for r in data.azurerm_role_definition.apply_assignable :
+      strcontains(azurerm_role_assignment.apply_rbac_admin.condition, r.role_definition_id)
+    ])
+    error_message = "Every allow-listed role must appear in the condition."
+  }
+}
+
+run "rejects_owner_on_allow_list" {
+  command = plan
+
+  variables {
+    apply_assignable_roles = ["Reader", "Owner"]
+  }
+
+  expect_failures = [var.apply_assignable_roles]
+}
+
+# A role whose permissions include roleAssignments/write must be refused even
+# if its name looks harmless (for example a custom role).
+run "rejects_role_that_can_grant_access" {
+  command = plan
+
+  variables {
+    apply_assignable_roles = ["Innocent Looking Custom Role"]
+  }
+
+  override_data {
+    target = data.azurerm_role_definition.apply_assignable["Innocent Looking Custom Role"]
+    values = {
+      role_definition_id = "custom-role"
+      permissions = [{
+        actions           = ["Microsoft.Authorization/roleAssignments/write"]
+        not_actions       = []
+        data_actions      = []
+        not_data_actions  = []
+        condition         = ""
+        condition_version = ""
+      }]
+    }
+  }
+
+  expect_failures = [data.azurerm_role_definition.apply_assignable["Innocent Looking Custom Role"]]
 }
